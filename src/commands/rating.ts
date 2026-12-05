@@ -2,6 +2,7 @@ import { saySafe } from '../client.js';
 import axios from 'axios';
 import { PrivmsgMessage } from '@mastondzn/dank-twitch-irc';
 import { getAccount, getPrefix } from '../db/dbManager.js';
+import he from 'he';
 import { getUserId } from '../api/helix.js';
 import { timeLog } from '../utils.js';
 import config from '../config/index.js';
@@ -55,7 +56,7 @@ async function getUserFilmDataFromRss(
     if (!item) return null;
 
     const tag = (name: string) => item.match(new RegExp(`<${name}>(.*?)</${name}>`, 's'))?.[1] || '';
-    const title = tag('letterboxd:filmTitle');
+    const title = he.decode(tag('letterboxd:filmTitle'));
     const rating = parseFloat(tag('letterboxd:memberRating')) || 0;
     const liked = tag('letterboxd:memberLike') === 'Yes';
 

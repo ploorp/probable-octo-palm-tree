@@ -3,6 +3,7 @@ import axios from 'axios';
 import { getUserId } from '../api/helix.js';
 import { PrivmsgMessage } from '@mastondzn/dank-twitch-irc';
 import { getAccount } from '../db/dbManager.js';
+import he from 'he';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
@@ -69,7 +70,7 @@ export default async function boxd(msg: PrivmsgMessage, args: string[]) {
   const dateMatch = itemXml.match(/<letterboxd:watchedDate>(.*?)<\/letterboxd:watchedDate>/);
   const descMatch = itemXml.match(/<description><!\[CDATA\[(.*?)\]\]><\/description>/s);
 
-  const movieTitle = titleMatch ? titleMatch[1] : 'Unknown';
+  const movieTitle = titleMatch ? he.decode(titleMatch[1]) : 'Unknown';
   const reviewUrl = linkMatch[1];
   const dateLogged = dateMatch ? dateMatch[1] : '';
   const rating = ratingMatch ? parseFloat(ratingMatch[1]) : 0;
@@ -80,7 +81,7 @@ export default async function boxd(msg: PrivmsgMessage, args: string[]) {
   let review = '';
   if (descMatch) {
       // Very basic stripping of p tags and images
-      const descText = descMatch[1].replace(/<p><img.*?><\/p>/, '').replace(/<p>/g, '').replace(/<\/p>/g, ' ').trim();
+      const descText = he.decode(descMatch[1].replace(/<p><img.*?><\/p>/, '').replace(/<p>/g, '').replace(/<\/p>/g, ' ').trim());
       if (descText && !descText.startsWith('Watched on')) {
           review = descText;
       }
