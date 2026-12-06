@@ -17,7 +17,7 @@ function formatWhoKnowsUsername(displayName: string, antiPing: boolean, forceIgn
   return antiPing || forceIgnore ? `@¾${unPing(displayName)}` : `@${displayName}`;
 }
 
-async function sendLimitedListMessage(msg: PrivmsgMessage, header: string, parts: string[], messageId?: string) {
+async function sendLimitedListMessage(msg: PrivmsgMessage, header: string, parts: string[], messageId?: string, pasteParts: string[] = parts) {
   const limitedParts = parts.slice(0, MAX_OUTPUT_ITEMS);
   const fullMessage = `${header}: ${limitedParts.join(', ')}`;
 
@@ -26,7 +26,7 @@ async function sendLimitedListMessage(msg: PrivmsgMessage, header: string, parts
   }
 
   try {
-    let link = await uploadToHastebin(fullMessage, true);
+    let link = await uploadToHastebin(`${header}: ${pasteParts.slice(0, MAX_OUTPUT_ITEMS).join(', ')}`, true);
     if (!link) {
       timeLog('Hastebin upload failed');
       link = '';
@@ -250,16 +250,22 @@ export async function whoKnowsArtist(msg: PrivmsgMessage, args: string[]) {
     username: formatWhoKnowsUsername(freshUsernames.get(m.id) || m.username || 'unknown', m.whoknowsAntiping, ignorePing),
     playcount: m.playcount,
   }));
+  const pastePlays = matches.map((m) => ({
+    username: freshUsernames.get(m.id) || m.username || 'unknown',
+    playcount: m.playcount,
+  }));
 
   plays.sort((a, b) => b.playcount - a.playcount);
+  pastePlays.sort((a, b) => b.playcount - a.playcount);
 
   const parts = plays.map((p, i) => `${i + 1}. ${p.username} (${p.playcount})`);
+  const pasteParts = pastePlays.map((p, i) => `${i + 1}. @${p.username} (${p.playcount})`);
   const message = `${correctArtistName}: ${parts.join(', ')}`;
 
   if (message.length > 450) {
     try {
       let link;
-      link = await uploadToHastebin(message, true);
+      link = await uploadToHastebin(`${correctArtistName}: ${pasteParts.join(', ')}`, true);
       if (!link) {
         timeLog('Hastebin upload failed');
         link = '';
@@ -392,9 +398,13 @@ export async function whoKnowsTrack(msg: PrivmsgMessage, args: string[]) {
   plays.sort((a, b) => b.playcount - a.playcount);
 
   const parts = plays.map((p, i) => `${i + 1}. ${p.username} (${p.playcount})`);
+  const pasteParts = matches
+    .slice()
+    .sort((a, b) => b.playcount - a.playcount)
+    .map((m, i) => `${i + 1}. @${freshUsernames.get(m.id) || m.username || 'unknown'} (${m.playcount})`);
   const header = `${correctArtistName} - ${correctTrackName}`;
 
-  return sendLimitedListMessage(msg, header, parts, msg.messageID);
+  return sendLimitedListMessage(msg, header, parts, msg.messageID, pasteParts);
 }
 
 export async function topArtistTracks(msg: PrivmsgMessage, args: string[]) {
