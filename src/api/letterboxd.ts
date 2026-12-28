@@ -111,8 +111,11 @@ function parseFilmHtml(html: string, slug: string): LetterboxdFilm {
 	const ratings = parseInt(html.match(/"ratingCount":\s*(\d+)/)?.[1] || '') || null;
 	const $ = cheerio.load(html);
 	const fansText = $('a[href^="/film/"][href$="/fans/"]').first().text().trim();
-	const fansMatch = fansText.match(/^([\d,]+)\s+fans$/i);
-	const fans = fansMatch ? parseInt(fansMatch[1].replace(/,/g, ''), 10) : null;
+	const fansMatch = fansText.match(/^([\d,.]+)\s*([km])?\s+fans$/i);
+	const fansValue = fansMatch
+		? Number.parseFloat(fansMatch[1].replace(/,/g, '')) * (fansMatch[2]?.toLowerCase() === 'm' ? 1_000_000 : fansMatch[2] ? 1_000 : 1)
+		: NaN;
+	const fans = Number.isFinite(fansValue) ? Math.round(fansValue) : null;
 
 	return { title, slug, year, average, ratings, fans, director };
 }
@@ -161,7 +164,14 @@ function cacheFilm(slug: string, entry: FilmCacheEntry): void {
 
 export async function searchFilm(query: string): Promise<LetterboxdFilm | null> {
 	const lookup = await searchTmdbFilm(query) ?? lookupFromQuery(query);
-	return lookup ? scrapeFilm(filmSlug(lookup.title), lookup) : null;
+	return lookup ? scrapeFilmForLookup(lookup) : null;
+}
+
+async function scrapeFilmForLookup(lookup: FilmLookup): Promise<LetterboxdFilm | null> {
+	const baseSlug = filmSlug(lookup.title);
+	const film = await scrapeFilm(baseSlug, lookup);
+	if (film || !lookup.year) return film;
+	return scrapeFilm(`${baseSlug}-${lookup.year}`, lookup);
 }
 
 export async function scrapeFilm(slug: string, expected?: FilmLookup): Promise<LetterboxdFilm | null> {
@@ -203,7 +213,7 @@ export async function scrapeFilm(slug: string, expected?: FilmLookup): Promise<L
 
 export async function scrapeFilmByTmdb(tmdbId: number | string): Promise<LetterboxdFilm | null> {
 	const lookup = await getTmdbFilm(tmdbId);
-	return lookup ? scrapeFilm(filmSlug(lookup.title), lookup) : null;
+	return lookup ? scrapeFilmForLookup(lookup) : null;
 }
 
 export function formatRatings(n: number | null): string {
