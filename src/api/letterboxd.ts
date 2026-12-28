@@ -1,4 +1,5 @@
 import axios from 'axios';
+import * as cheerio from 'cheerio';
 import he from 'he';
 import { timeLog } from '../utils.js';
 import config from '../config/index.js';
@@ -19,6 +20,7 @@ export type LetterboxdFilm = {
 	year: string | null;
 	average: number | null;
 	ratings: number | null;
+	fans: number | null;
 	director: string | null;
 };
 
@@ -107,8 +109,12 @@ function parseFilmHtml(html: string, slug: string): LetterboxdFilm {
 	const director = directorValue ? he.decode(directorValue) : null;
 	const average = parseFloat(html.match(/"ratingValue":\s*([\d.]+)/)?.[1] || '') || null;
 	const ratings = parseInt(html.match(/"ratingCount":\s*(\d+)/)?.[1] || '') || null;
+	const $ = cheerio.load(html);
+	const fansText = $('a[href^="/film/"][href$="/fans/"]').first().text().trim();
+	const fansMatch = fansText.match(/^([\d,]+)\s+fans$/i);
+	const fans = fansMatch ? parseInt(fansMatch[1].replace(/,/g, ''), 10) : null;
 
-	return { title, slug, year, average, ratings, director };
+	return { title, slug, year, average, ratings, fans, director };
 }
 
 function normalizedTitle(title: string): string {

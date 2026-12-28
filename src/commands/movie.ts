@@ -19,10 +19,11 @@ export default async function movie(msg: PrivmsgMessage, args: string[]) {
 
   const ratingText = data.average ? `${data.average.toFixed(2)}/5 avg` : 'no rating';
   const ratingsText = data.ratings ? `${formatRatings(data.ratings)} ratings` : '0 ratings';
+  const fansText = data.fans == null ? 'fans unavailable' : `${formatRatings(data.fans)} fans`;
   const directorText = data.director || 'unknown director';
   const yearText = data.year || 'n.d.';
 
-  const message = `${data.title} (${yearText}) by ${directorText} - ${ratingText} from ${ratingsText} https://letterboxd.com/film/${data.slug}/`;
+  const message = `${data.title} (${yearText}) by ${directorText} - ${ratingText} from ${ratingsText} | ${fansText} https://letterboxd.com/film/${data.slug}/`;
 
   return saySafe(msg.channelName, `${message}`, msg.messageID);
 }
