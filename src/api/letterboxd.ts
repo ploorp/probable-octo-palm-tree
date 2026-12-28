@@ -1,5 +1,5 @@
 import axios from 'axios';
-import * as cheerio from 'cheerio';
+import he from 'he';
 import { timeLog } from '../utils.js';
 import config from '../config/index.js';
 
@@ -22,6 +22,25 @@ export type LetterboxdFilm = {
 	director: string | null;
 };
 
+type FilmLookup = {
+	title: string;
+	year: string | null;
+};
+
+type TmdbFilmData = {
+	title?: unknown;
+	release_date?: unknown;
+};
+
+type FilmCacheEntry =
+	| { kind: 'film'; film: LetterboxdFilm; expiresAt: number }
+	| { kind: 'challenge'; expiresAt: number };
+
+const filmCache = new Map<string, FilmCacheEntry>();
+const FILM_CACHE_TTL_MS = 15 * 60 * 1000;
+const CHALLENGE_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_FILM_CACHE_SIZE = 500;
+
 function filmSlug(title: string): string {
 	return title
 		.normalize('NFKD')
@@ -31,7 +50,25 @@ function filmSlug(title: string): string {
 		.replace(/^-+|-+$/g, '');
 }
 
-async function searchTmdbFilm(query: string): Promise<LetterboxdFilm | null> {
+function lookupFromTmdbData(data: TmdbFilmData | null | undefined): FilmLookup | null {
+	if (typeof data?.title !== 'string') return null;
+	return {
+		title: data.title,
+		year: typeof data.release_date === 'string' ? data.release_date.slice(0, 4) || null : null,
+	};
+}
+
+function lookupFromQuery(query: string): FilmLookup | null {
+	const trimmed = query.trim();
+	if (!trimmed) return null;
+	const yearMatch = trimmed.match(/\s+\((\d{4})\)$/);
+	return {
+		title: yearMatch ? trimmed.slice(0, -yearMatch[0].length).trim() : trimmed,
+		year: yearMatch?.[1] || null,
+	};
+}
+
+async function searchTmdbFilm(query: string): Promise<FilmLookup | null> {
 	if (!config.tmdb?.api_key) return null;
 
 	try {
@@ -40,34 +77,22 @@ async function searchTmdbFilm(query: string): Promise<LetterboxdFilm | null> {
 			headers: { 'User-Agent': UA },
 		});
 		const movie = search.data?.results?.[0];
-		if (!movie?.id || !movie.title) return null;
-		return getTmdbFilmById(movie.id, movie);
+		return lookupFromTmdbData(movie);
 	} catch (err) {
 		timeLog(`tmdb movie search failed: ${err}`);
 		return null;
 	}
 }
 
-async function getTmdbFilmById(id: number | string, movie: any = null): Promise<LetterboxdFilm | null> {
+async function getTmdbFilm(id: number | string): Promise<FilmLookup | null> {
 	if (!config.tmdb?.api_key) return null;
 
 	try {
 		const details = await axios.get(`https://api.themoviedb.org/3/movie/${id}`, {
-			params: { api_key: config.tmdb.api_key, append_to_response: 'credits' },
+			params: { api_key: config.tmdb.api_key },
 			headers: { 'User-Agent': UA },
 		});
-		const source = details.data || movie;
-		if (!source?.title) return null;
-		const director = details.data?.credits?.crew?.find((person: { job?: string }) => person.job === 'Director')?.name ?? null;
-
-		return {
-			title: source.title,
-			slug: filmSlug(source.title),
-			year: source.release_date?.slice(0, 4) || null,
-			average: typeof source.vote_average === 'number' ? source.vote_average / 2 : null,
-			ratings: typeof source.vote_count === 'number' ? source.vote_count : null,
-			director,
-		};
+		return lookupFromTmdbData(details.data);
 	} catch (err) {
 		timeLog(`tmdb movie details failed: ${err}`);
 		return null;
@@ -75,80 +100,104 @@ async function getTmdbFilmById(id: number | string, movie: any = null): Promise<
 }
 
 function parseFilmHtml(html: string, slug: string): LetterboxdFilm {
-	const ogTitle = html.match(/property="og:title"[^>]*content="([^"]+)"/i)?.[1] ?? slug;
+	const ogTitle = he.decode(html.match(/property="og:title"[^>]*content="([^"]+)"/i)?.[1] ?? slug);
 	const [, title = ogTitle, year = null] = ogTitle.match(/^(.*)\s\((\d{4})\)$/) || [];
 
-	const director = html.match(/name="twitter:data1"[^>]*content="([^"]+)"/i)?.[1] ?? null;
+	const directorValue = html.match(/name="twitter:data1"[^>]*content="([^"]+)"/i)?.[1];
+	const director = directorValue ? he.decode(directorValue) : null;
 	const average = parseFloat(html.match(/"ratingValue":\s*([\d.]+)/)?.[1] || '') || null;
 	const ratings = parseInt(html.match(/"ratingCount":\s*(\d+)/)?.[1] || '') || null;
 
 	return { title, slug, year, average, ratings, director };
 }
 
-export async function searchFilmHtml(query: string): Promise<{ slug: string; title: string } | null> {
-	const url = `https://letterboxd.com/s/search/films/${encodeURIComponent(query)}/`;
+function normalizedTitle(title: string): string {
+	return title
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '');
+}
+
+function matchesLookup(film: LetterboxdFilm, lookup: FilmLookup): boolean {
+	const titleMatches = normalizedTitle(film.title) === normalizedTitle(lookup.title);
+	const yearMatches = !lookup.year || !film.year || film.year === lookup.year;
+	return titleMatches && yearMatches;
+}
+
+function getCachedFilm(slug: string, expected?: FilmLookup): LetterboxdFilm | null | undefined {
+	const entry = filmCache.get(slug);
+	if (!entry) return undefined;
+	if (entry.expiresAt <= Date.now()) {
+		filmCache.delete(slug);
+		return undefined;
+	}
+	if (entry.kind === 'challenge') return null;
+	if (expected && !matchesLookup(entry.film, expected)) {
+		timeLog(`letterboxd film mismatch for ${slug}: cached ${entry.film.title} (${entry.film.year || 'unknown year'})`);
+		return null;
+	}
+	return entry.film;
+}
+
+function cacheFilm(slug: string, entry: FilmCacheEntry): void {
+	const now = Date.now();
+	for (const [key, value] of filmCache) {
+		if (value.expiresAt <= now) filmCache.delete(key);
+	}
+	if (!filmCache.has(slug) && filmCache.size >= MAX_FILM_CACHE_SIZE) {
+		const oldest = filmCache.keys().next().value;
+		if (oldest !== undefined) filmCache.delete(oldest);
+	}
+	filmCache.delete(slug);
+	filmCache.set(slug, entry);
+}
+
+export async function searchFilm(query: string): Promise<LetterboxdFilm | null> {
+	const lookup = await searchTmdbFilm(query) ?? lookupFromQuery(query);
+	return lookup ? scrapeFilm(filmSlug(lookup.title), lookup) : null;
+}
+
+export async function scrapeFilm(slug: string, expected?: FilmLookup): Promise<LetterboxdFilm | null> {
+	const cached = getCachedFilm(slug, expected);
+	if (cached !== undefined) return cached;
+
+	const url = `https://letterboxd.com/film/${slug}/`;
 	try {
-		const { data: html } = await axios.get(url, { headers: HEADERS });
-		const $ = cheerio.load(html);
-		const first = $('li.search-result.-production').first();
-		if (!first || !first.length) return null;
+		const response = await axios.get(url, {
+			headers: HEADERS,
+			validateStatus: () => true,
+		});
+		const html = response.data;
+		const isChallenge =
+			response.headers['cf-mitigated'] === 'challenge' ||
+			(typeof html === 'string' && /<title>\s*Just a moment/i.test(html));
+		if (isChallenge) {
+			timeLog(`letterboxd Cloudflare challenge for film ${slug} (HTTP ${response.status})`);
+			cacheFilm(slug, { kind: 'challenge', expiresAt: Date.now() + CHALLENGE_CACHE_TTL_MS });
+			return null;
+		}
+		if (response.status < 200 || response.status >= 300 || typeof html !== 'string') {
+			timeLog(`letterboxd film fetch failed for ${slug} (HTTP ${response.status})`);
+			return null;
+		}
 
-		const slug =
-			first.find('[data-film-slug]').attr('data-film-slug') ||
-			first.find('[data-item-slug]').attr('data-item-slug') ||
-			(first.find('h2.headline-2 a').attr('href') || '').split('/').filter(Boolean).pop() ||
-			first.find('[data-item-link]').attr('data-item-link');
-
-		const title = first.find('h2.headline-2 a').first().clone().children().remove().end().text().trim();
-
-		return slug && title ? { slug, title } : null;
+		const film = parseFilmHtml(html, slug);
+		if (expected && !matchesLookup(film, expected)) {
+			timeLog(`letterboxd film mismatch for ${slug}: expected ${expected.title} (${expected.year || 'unknown year'}), got ${film.title} (${film.year || 'unknown year'})`);
+			return null;
+		}
+		cacheFilm(slug, { kind: 'film', film, expiresAt: Date.now() + FILM_CACHE_TTL_MS });
+		return film;
 	} catch (err) {
-		timeLog(`letterboxd search failed: ${err}`);
+		timeLog(`letterboxd scrape failed for ${slug}: ${err}`);
 		return null;
 	}
 }
 
-export async function searchFilm(query: string): Promise<LetterboxdFilm | null> {
-	const found = await searchFilmHtml(query);
-	if (found) {
-		const film = await scrapeFilm(found.slug);
-		if (film) return film;
-	}
-
-	return searchTmdbFilm(query);
-}
-
-export async function scrapeFilm(slug: string): Promise<LetterboxdFilm | null> {
-	const url = `https://letterboxd.com/film/${slug}/`;
-	try {
-		const { data: html } = await axios.get(url, { headers: HEADERS });
-		return parseFilmHtml(html, slug);
-	} catch (err) {
-		timeLog(`letterboxd scrape failed for ${slug}: ${err}`);
-		return searchTmdbFilm(slug.replace(/-/g, ' '));
-	}
-}
-
 export async function scrapeFilmByTmdb(tmdbId: number | string): Promise<LetterboxdFilm | null> {
-	const url = `https://letterboxd.com/tmdb/${tmdbId}`;
-	try {
-		const { data: html, request, headers } = await axios.get(url, {
-			headers: HEADERS,
-			maxRedirects: 10,
-			validateStatus: () => true,
-		});
-
-		const finalUrl = request?.res?.responseUrl || headers.location || '';
-		const slug = finalUrl.match(/\/film\/([^/?#]+)/)?.[1]?.replace(/\/$/, '');
-		if (!slug || !html || typeof html !== 'string' || html.includes('Just a moment')) {
-			return getTmdbFilmById(tmdbId);
-		}
-
-		return parseFilmHtml(html, slug);
-	} catch (err) {
-		timeLog(`letterboxd scrape failed for tmdb ${tmdbId}: ${err}`);
-		return getTmdbFilmById(tmdbId);
-	}
+	const lookup = await getTmdbFilm(tmdbId);
+	return lookup ? scrapeFilm(filmSlug(lookup.title), lookup) : null;
 }
 
 export function formatRatings(n: number | null): string {
