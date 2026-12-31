@@ -24,7 +24,7 @@ export default async function configSys(msg: PrivmsgMessage) {
       );
     }
 
-    if (property !== 'song-link' && property !== 'play-count' && property !== 'always_ignore') {
+    if (property !== 'song-link' && property !== 'play-count' && property !== 'always_ignore' && property !== 'always-ignore') {
       return saySafe(msg.channelName, 'unknown property. available: song-link, play-count, always-ignore', msg.messageID);
     }
 
